@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+    <meta charset="UTF-8">
+    <title>Football AI — paplašinātas atlīdzības un sodi</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            margin: 0;
+            background: #0b0b12;
+            color: #eee;
+            font-family: 'Segoe UI', 'Courier New', monospace;
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #left {
+            width: 400px;
+            padding: 16px;
+            border-right: 1px solid #2a2a3a;
+            background: #0f0f1a;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            overflow-y: auto;
+        }
+        #center {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #080810;
+        }
+        canvas#game {
+            background: #060608;
+            border: 2px solid #2d2d3a;
+            border-radius: 12px;
+            box-shadow: 0 0 30px rgba(0,150,255,0.1);
+        }
+        button {
+            width: 100%;
+            margin-top: 6px;
+            padding: 10px;
+            background: #1e1e30;
+            color: white;
+            border: 1px solid #3a3a55;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.2s;
+        }
+        button:hover {
+            background: #2a2a40;
+            border-color: #5a5a80;
+        }
+        .slider-container {
+            margin: 12px 0;
+        }
+        .slider-container input {
+            width: 100%;
+            background: #1e1e30;
+            accent-color: #4c9aff;
+        }
+        .info-line {
+            font-size: 13px;
+            margin: 4px 0;
+            color: #aaa;
+        }
+        .info-line b {
+            color: #9cd6ff;
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin: 10px 0;
+        }
+        .stat-card {
+            background: #1a1a28;
+            padding: 10px;
+            border-radius: 8px;
+            text-align: center;
+            border: 1px solid #2d2d40;
+        }
+        .stat-label {
+            font-size: 11px;
+            color: #888;
+        }
+        .stat-value {
+            font-size: 22px;
+            font-weight: 700;
+            color: #4c9aff;
+        }
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 8px 0;
+            color: #ccc;
+        }
+        .checkbox-row input {
+            width: 18px;
+            height: 18px;
+            accent-color: #4c9aff;
+        }
+    </style>
+</head>
+<body>
+
+<div id="left">
+    <div class="stats-grid">
+        <div class="stat-card">
+            <div class="stat-label">Spēles</div>
+            <div class="stat-value" id="gameNum">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">AI rezultāts</div>
+            <div class="stat-value" id="ai">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Botu rezultāts</div>
+            <div class="stat-value" id="bots">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">ε</div>
+            <div class="stat-value" id="eps">1.000</div>
+        </div>
+    </div>
+
+    <div class="checkbox-row">
+        <input type="checkbox" id="demoModeCheckbox">
+        <label for="demoModeCheckbox">🎓 Demo režīms (pauze pēc katras darbības)</label>
+    </div>
+    <div class="checkbox-row">
+        <input type="checkbox" id="highlightCheckbox" checked>
+        <label for="highlightCheckbox">🔆 Formulu izgaismošana (bez pauzes)</label>
+    </div>
+
+    <div class="slider-container">
+        <div style="display: flex; justify-content: space-between;">
+            <span class="small">Laika paātrinājums</span>
+            <span id="accValue" class="slider-value">1</span>x
+        </div>
+        <input type="range" id="accSlider" min="1" max="20" value="1" step="1">
+    </div>
+
+    <div class="info-line">FPS: <b id="speed">0</b> | soļi/s: <b id="stepsPerSec">0</b></div>
+    <div class="info-line">Vid. atlīdzība periodā: <b id="avgReward">0</b></div>
+    <div class="info-line">Mirušie neironi: <b id="deadNeurons">0</b>/128</div>
+
+    <button id="openSnapshots">📸 Atvērt snapshots</button>
+    <button id="exportData">💾 Eksportēt datus</button>
+    <button id="resetTraining">🔄 Atiestatīt apmācību</button>
+
+    <canvas id="lossChart" width="360" height="140" style="margin-top: 12px;"></canvas>
+    <canvas id="rewardChart" width="360" height="140"></canvas>
+</div>
+
+<div id="center">
+    <canvas id="game" width="600" height="800"></canvas>
+</div>
+
+<script>
+(function() {
+    // ========== Globālie mainīgie ==========
+    window.TIME_ACCELERATION = 1;
+    window.HIGHLIGHT_ENABLED = true;
+    window.DEMO_MODE = false;
+    window.PAUSED = false;
+    window.lastDecision = null;
+    window.currentHighlightParts = [];
+    window.pauseMessage = '';
+
+    let resumeTimer = null;
+
+    CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+        if (w < 2 * r) r = w / 2;
+        if (h < 2 * r) r = h / 2;
+        this.moveTo(x + r, y);
+        this.lineTo(x + w - r, y);
+        this.quadraticCurveTo(x + w, y, x + w, y + r);
+        this.lineTo(x + w, y + h - r);
+        this.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        this.lineTo(x + r, y + h);
+        this.quadraticCurveTo(x, y + h, x, y + h - r);
+        this.lineTo(x, y + r);
+        this.quadraticCurveTo(x, y, x + r, y);
+        this.closePath();
+        return this;
+    };
+
+    function pauseWithMessage(message, parts = []) {
+        if (!window.DEMO_MODE || window.PAUSED) return;
+        window.PAUSED = true;
+        window.pauseMessage = message;
+        window.currentHighlightParts = parts;
+        if (resumeTimer) clearTimeout(resumeTimer);
+        resumeTimer = setTimeout(() => {
+            window.PAUSED = false;
+            window.pauseMessage = '';
+            window.currentHighlightParts = [];
+        }, 2000);
+    }
+
+    const MILESTONES = [1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500, 
+                        750, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000];
+    const FIELD = { WIDTH: 540, HEIGHT: 720, X: 30, Y: 40, GOAL_ZONE: 80 };
+    const BOTS_COUNT = 1;
+
+    // ========== Neironu tīkls ==========
+    class NeuralNet {
+        constructor(inputSize, hiddenSize, outputSize) {
+            this.inputSize = inputSize;
+            this.hiddenSize = hiddenSize;
+            this.outputSize = outputSize;
+            
+            this.w1 = this.randomMatrix(inputSize, hiddenSize, Math.sqrt(2.0 / inputSize));
+            this.b1 = new Float32Array(hiddenSize);
+            this.w2 = this.randomMatrix(hiddenSize, outputSize, Math.sqrt(2.0 / hiddenSize));
+            this.b2 = new Float32Array(outputSize);
+            
+            this.deadNeuronsCount = 0;
+            this.lastDeadCheck = 0;
+        }
+        
+        randomMatrix(rows, cols, scale) {
+            const arr = new Float32Array(rows * cols);
+            for (let i = 0; i < rows * cols; i++) {
+                arr[i] = (Math.random() * 2 - 1) * scale;
+            }
+            return arr;
+        }
+        
+        forward(s) {
+            const h = new Float32Array(this.hiddenSize);
+            for (let j = 0; j < this.hiddenSize; j++) {
+                let sum = this.b1[j];
+                for (let i = 0; i < this.inputSize; i++) {
+                    sum += s[i] * this.w1[i * this.hiddenSize + j];
+                }
+                h[j] = Math.max(0.2 * sum, sum);
+            }
+            
+            const o = new Float32Array(this.outputSize);
+            for (let j = 0; j < this.outputSize; j++) {
+                let sum = this.b2[j];
+                for (let i = 0; i < this.hiddenSize; i++) {
+                    sum += h[i] * this.w2[i * this.outputSize + j];
+                }
+                o[j] = sum;
+            }
+            
+            if (Date.now() - this.lastDeadCheck > 5000) {
+                const dead = h.filter(v => v <= 0.0001).length;
+                this.deadNeuronsCount = dead;
+                this.lastDeadCheck = Date.now();
+                document.getElementById('deadNeurons').innerText = dead;
+                if (dead > this.hiddenSize * 0.7) {
+                    console.warn('Mirušie neironi, pārinicializācija');
+                    this.initializeWeights();
+                }
+            }
+            
+            return { output: o, hidden: h };
+        }
+        
+        train(s, target, lr = 0.0003) {
+            const pred = this.forward(s);
+            
+            const outputGrad = new Float32Array(this.outputSize);
+            for (let i = 0; i < this.outputSize; i++) {
+                const error = pred.output[i] - target[i];
+                outputGrad[i] = Math.max(-5, Math.min(5, error));
+            }
+            
+            const hiddenGrad = new Float32Array(this.hiddenSize);
+            for (let j = 0; j < this.hiddenSize; j++) {
+                let sum = 0;
+                for (let k = 0; k < this.outputSize; k++) {
+                    sum += outputGrad[k] * this.w2[j * this.outputSize + k];
+                }
+                hiddenGrad[j] = pred.hidden[j] > 0 ? sum : 0.2 * sum;
+            }
+            
+            const currentLr = lr * Math.max(0.1, 1.0 - this.deadNeuronsCount / this.hiddenSize);
+            
+            for (let j = 0; j < this.hiddenSize; j++) {
+                for (let k = 0; k < this.outputSize; k++) {
+                    this.w2[j * this.outputSize + k] -= currentLr * outputGrad[k] * pred.hidden[j];
+                }
+            }
+            for (let k = 0; k < this.outputSize; k++) {
+                this.b2[k] -= currentLr * outputGrad[k];
+            }
+            for (let i = 0; i < this.inputSize; i++) {
+                for (let j = 0; j < this.hiddenSize; j++) {
+                    this.w1[i * this.hiddenSize + j] -= currentLr * hiddenGrad[j] * s[i];
+                }
+            }
+            
+            let loss = 0;
+            for (let k = 0; k < this.outputSize; k++) {
+                loss += Math.abs(outputGrad[k]);
+            }
+            return loss / this.outputSize;
+        }
+        
+        initializeWeights() {
+            this.w1 = this.randomMatrix(this.inputSize, this.hiddenSize, Math.sqrt(2.0 / this.inputSize));
+            this.b1 = new Float32Array(this.hiddenSize);
+            this.w2 = this.randomMatrix(this.hiddenSize, this.outputSize, Math.sqrt(2.0 / this.hiddenSize));
+            this.b2 = new Float32Array(this.outputSize);
+            this.deadNeuronsCount = 0;
+        }
+        
+        saveWeights() {
+            return {
+                w1: Array.from(this.w1),
+                b1: Array.from(this.b1),
+                w2: Array.from(this.w2),
+                b2: Array.from(this.b2),
+                deadNeuronsCount: this.deadNeuronsCount
+            };
+        }
+        
+        loadWeights(weights) {
+            this.w1 = new Float32Array(weights.w1);
+            this.b1 = new Float32Array(weights.b1);
+            this.w2 = new Float32Array(weights.w2);
+            this.b2 = new Float32Array(weights.b2);
+            this.deadNeuronsCount = weights.deadNeuronsCount || 0;
+        }
+    }
+
+    // ========== Agent ==========
+    class Agent {
+        constructor(inputSize, actionSize) {
+            this.inputSize = inputSize;
+            this.actionSize = actionSize;
+            this.gamma = 0.95;
+            this.epsilon = 1.0;
+            this.epsilonMin = 0.05;
+            this.epsilonDecay = 0.99997;
+            this.memory = [];
+            this.batchSize = 32;
+            this.memoryCapacity = 2000;
+            this.net = new NeuralNet(inputSize, 128, actionSize);
+        }
+        
+        act(state) {
+            let action, qValues, maxQ;
+            if (Math.random() < this.epsilon) {
+                action = Math.floor(Math.random() * this.actionSize);
+                qValues = null;
+                maxQ = 0;
+            } else {
+                const res = this.net.forward(state);
+                qValues = Array.from(res.output);
+                maxQ = Math.max(...qValues);
+                action = qValues.indexOf(maxQ);
+            }
+
+            window.lastDecision = {
+                action,
+                qValues,
+                maxQ,
+                isRandom: (Math.random() < this.epsilon)
+            };
+
+            if (window.DEMO_MODE && !window.PAUSED) {
+                const actionName = ['nekas', 'pa kreisi', 'pa labi', 'uz augšu', 'uz leju'][action] || '?';
+                let message, parts;
+                if (window.lastDecision.isRandom) {
+                    message = `🎲 Nejauša darbība: ${actionName} (izpēte)`;
+                    parts = ['reward'];
+                } else {
+                    message = `🧠 Izvēlēta darbība: ${actionName}\nQ(s) = ${maxQ.toFixed(3)} (maksimālais)`;
+                    parts = ['maxq'];
+                }
+                pauseWithMessage(message, parts);
+            }
+            
+            return action;
+        }
+        
+        remember(state, action, reward, nextState, done) {
+            if (this.memory.length >= this.memoryCapacity) {
+                this.memory.shift();
+            }
+            this.memory.push({
+                state: [...state],
+                action,
+                reward,
+                nextState: [...nextState],
+                done
+            });
+        }
+        
+        replay() {
+            if (this.memory.length < this.batchSize) return 0;
+            
+            let totalLoss = 0;
+            for (let i = 0; i < this.batchSize; i++) {
+                const exp = this.memory[Math.floor(Math.random() * this.memory.length)];
+                
+                const currentQ = this.net.forward(exp.state).output;
+                const nextQ = this.net.forward(exp.nextState).output;
+                
+                const target = new Float32Array(currentQ);
+                target[exp.action] = exp.done ? exp.reward : exp.reward + this.gamma * Math.max(...nextQ);
+                
+                totalLoss += this.net.train(exp.state, target);
+            }
+            
+            if (this.epsilon > this.epsilonMin) {
+                this.epsilon *= this.epsilonDecay;
+            }
+            
+            return totalLoss / this.batchSize;
+        }
+        
+        saveCheckpoint() {
+            return {
+                net: this.net.saveWeights(),
+                epsilon: this.epsilon,
+                memorySize: this.memory.length,
+                deadNeurons: this.net.deadNeuronsCount
+            };
+        }
+        
+        loadCheckpoint(checkpoint) {
+            this.net.loadWeights(checkpoint.net);
+            this.epsilon = checkpoint.epsilon;
+        }
+    }
+
+    // ========== Game ==========
+    class FootballGame {
+        constructor() {
+            this.ctx = document.getElementById("game").getContext("2d");
+            this.reset();
+        }
+        
+        reset() {
+            this.ball = {
+                x: 300,
+                y: 400,
+                vx: (Math.random() - 0.5) * 10,
+                vy: 5
+            };
+            this.player = { x: 280, y: 650, width: 40, height: 40 };
+            this.bots = Array.from({ length: BOTS_COUNT }, () => ({
+                x: FIELD.X + Math.random() * (FIELD.WIDTH - 40),
+                y: FIELD.Y + Math.random() * 200,
+                width: 40, height: 40
+            }));
+        }
+        
+        update(agent, action) {
+            switch(action) {
+                case 1: this.player.x -= 5; break;
+                case 2: this.player.x += 5; break;
+                case 3: this.player.y -= 5; break;
+                case 4: this.player.y += 5; break;
+            }
+            this.player.x = Math.max(FIELD.X, Math.min(this.player.x, FIELD.X + FIELD.WIDTH - this.player.width));
+            this.player.y = Math.max(FIELD.Y, Math.min(this.player.y, FIELD.Y + FIELD.HEIGHT - this.player.height));
+            
+            this.ball.x += this.ball.vx;
+            this.ball.y += this.ball.vy;
+            this.ball.vx *= 0.98;
+            this.ball.vy *= 0.98;
+            
+            const playerCenterX = this.player.x + this.player.width/2;
+            const playerCenterY = this.player.y + this.player.height/2;
+            const distToPlayer = Math.hypot(this.ball.x - playerCenterX, this.ball.y - playerCenterY);
+            
+            let reward = -0.01; 
+            let done = false;
+
+            const maxDistForProximity = 100;
+            if (distToPlayer < maxDistForProximity) {
+                reward += 5 * (1 - distToPlayer / maxDistForProximity);
+            }
+            const goalProximity = 3 * (1 - (this.player.y - FIELD.Y) / FIELD.HEIGHT);
+            reward += goalProximity;
+
+            this.bots.forEach(bot => {
+                const botCenterX = bot.x + bot.width/2;
+                const botCenterY = bot.y + bot.height/2;
+                const distToBot = Math.hypot(this.ball.x - botCenterX, this.ball.y - botCenterY);
+                
+                if (distToBot < maxDistForProximity) {
+                    reward -= 5 * (1 - distToBot / maxDistForProximity);
+                }
+                const botGoalProximity = 3 * ((bot.y - FIELD.Y) / FIELD.HEIGHT);
+                reward -= botGoalProximity;
+            });
+
+            if (distToPlayer < 35) {
+                const dx = this.ball.x - playerCenterX;
+                const dy = this.ball.y - playerCenterY;
+                this.ball.vx += dx * 0.2;
+                this.ball.vy += dy * 0.2;
+                reward += 8;
+            }
+            
+            this.bots.forEach(bot => {
+                const dx = this.ball.x - (bot.x + bot.width/2);
+                const dy = this.ball.y - (bot.y + bot.height/2);
+                const distance = Math.hypot(dx, dy);
+                if (distance > 0) {
+                    bot.x += (dx/distance) * 3;
+                    bot.y += (dy/distance) * 3;
+                }
+                const botCenterX = bot.x + bot.width/2;
+                const botCenterY = bot.y + bot.height/2;
+                const distToBot = Math.hypot(this.ball.x - botCenterX, this.ball.y - botCenterY);
+                if (distToBot < 35) {
+                    this.ball.vx += (Math.random() - 0.5) * 10;
+                    this.ball.vy += 5;
+                }
+            });
+            
+            if (this.ball.x < FIELD.X || this.ball.x > FIELD.X + FIELD.WIDTH) {
+                this.ball.vx *= -1;
+            }
+            
+            if (this.ball.y < FIELD.Y + FIELD.GOAL_ZONE) {
+                reward = 100;
+                done = true;
+            }
+            if (this.ball.y > FIELD.Y + FIELD.HEIGHT - FIELD.GOAL_ZONE) {
+                reward = -60;
+                done = true;
+            }
+            
+            if (this.ball.y > FIELD.Y + FIELD.HEIGHT || this.ball.y < FIELD.Y) {
+                this.ball.vy *= -1;
+            }
+            
+            const state = [
+                (this.ball.x - FIELD.X) / FIELD.WIDTH,
+                (this.ball.y - FIELD.Y) / FIELD.HEIGHT,
+                this.ball.vx / 20,
+                this.ball.vy / 20,
+                (this.player.x - FIELD.X) / FIELD.WIDTH,
+                (this.player.y - FIELD.Y) / FIELD.HEIGHT,
+                ...this.bots.flatMap(bot => [
+                    (bot.x - FIELD.X) / FIELD.WIDTH,
+                    (bot.y - FIELD.Y) / FIELD.HEIGHT
+                ])
+            ];
+            
+            return { state, reward, done };
+        }
+        
+        drawBellman(ctx, highlightParts) {
+            const parts = [
+                { text: 'target', id: 'target', desc: 'mērķa vērtība' },
+                { text: '=', id: null, small: true },
+                { text: 'r', id: 'reward', desc: 'atlīdzība' },
+                { text: '+', id: null, small: true },
+                { text: 'γ', id: 'gamma', desc: 'diskonts' },
+                { text: '·', id: null, small: true },
+                { text: 'maxQ(s\')', id: 'maxq', desc: 'maks. Q jaunā stāvoklī' }
+            ];
+
+            const startX = 20;
+            const y = 20;
+            const blockHeight = 36;
+            const padding = 8;
+            const smallPadding = 4;
+            const gap = 4;
+            
+            ctx.font = 'bold 16px "Courier New", monospace';
+            ctx.textBaseline = 'middle';
+            ctx.shadowColor = 'rgba(0,0,0,0.5)';
+            ctx.shadowBlur = 4;
+            ctx.shadowOffsetY = 2;
+
+            let x = startX;
+            const blockPositions = [];
+            for (let part of parts) {
+                let textWidth = ctx.measureText(part.text).width;
+                let blockWidth = textWidth + (part.small ? smallPadding * 2 : padding * 2);
+                blockPositions.push({
+                    ...part,
+                    x,
+                    width: blockWidth,
+                    centerX: x + blockWidth/2
+                });
+                x += blockWidth + gap;
+            }
+
+            for (let bp of blockPositions) {
+                if (bp.id && highlightParts.includes(bp.id)) {
+                    ctx.fillStyle = '#ffd966';
+                } else if (bp.id) {
+                    ctx.fillStyle = '#2a2a3a';
+                } else {
+                    ctx.fillStyle = 'transparent';
+                }
+                if (ctx.fillStyle !== 'transparent') {
+                    ctx.beginPath();
+                    ctx.roundRect(bp.x, y, bp.width, blockHeight, 6);
+                    ctx.fill();
+                }
+                ctx.fillStyle = (bp.id && highlightParts.includes(bp.id)) ? '#000' : '#fff';
+                ctx.shadowColor = 'transparent';
+                ctx.fillText(bp.text, bp.x + (bp.small ? smallPadding : padding), y + blockHeight/2);
+                ctx.shadowColor = 'rgba(0,0,0,0.5)';
+            }
+            ctx.shadowColor = 'transparent';
+
+            ctx.font = '10px "Segoe UI", sans-serif';
+            ctx.fillStyle = '#aaa';
+            ctx.textBaseline = 'top';
+            for (let bp of blockPositions) {
+                if (bp.desc) {
+                    let textWidth = ctx.measureText(bp.desc).width;
+                    let textX = bp.centerX - textWidth/2;
+                    ctx.fillText(bp.desc, textX, y + blockHeight + 4);
+                }
+            }
+
+            const infoX = 360;
+            const infoY = y;
+            const infoWidth = 200;
+            const infoHeight = 120;
+            ctx.fillStyle = '#1a1a2a';
+            ctx.shadowColor = 'rgba(0,0,0,0.5)';
+            ctx.shadowBlur = 4;
+            ctx.shadowOffsetY = 2;
+            ctx.beginPath();
+            ctx.roundRect(infoX, infoY, infoWidth, infoHeight, 8);
+            ctx.fill();
+            ctx.shadowColor = 'transparent';
+            ctx.strokeStyle = '#4c9aff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            ctx.font = '12px "Segoe UI", sans-serif';
+            ctx.fillStyle = '#fff';
+            ctx.textBaseline = 'top';
+            ctx.fillText('Bellmana vienādojums:', infoX + 10, infoY + 10);
+            ctx.font = '11px "Segoe UI", sans-serif';
+            ctx.fillStyle = '#aaa';
+            ctx.fillText('target = r + γ·maxQ(s\')', infoX + 10, infoY + 30);
+            ctx.fillText('• target — mērķa vērtība', infoX + 10, infoY + 50);
+            ctx.fillText('• r — saņemtā atlīdzība', infoX + 10, infoY + 65);
+            ctx.fillText('• γ — diskonts (0.95)', infoX + 10, infoY + 80);
+            ctx.fillText('• maxQ(s\') — maks. Q', infoX + 10, infoY + 95);
+            ctx.fillText('  jaunā stāvoklī', infoX + 10, infoY + 110);
+        }
+        
+        drawLastDecision(ctx) {
+            if (!window.lastDecision) return;
+            const dec = window.lastDecision;
+            let text = `Darbība: ${['↺','←','→','↑','↓'][dec.action] || '?'} | `;
+            if (dec.qValues) {
+                text += `Q: [${dec.qValues.map(v => v.toFixed(2)).join(', ')}] | `;
+            }
+            text += `maxQ: ${dec.maxQ?.toFixed(2) || '—'}`;
+            if (dec.isRandom) text += ' (nejauša)';
+            ctx.font = '12px "Segoe UI", monospace';
+            ctx.fillStyle = '#aaa';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(text, 20, 780);
+        }
+        
+        draw() {
+            const c = this.ctx;
+            c.clearRect(0, 0, 600, 800);
+            c.strokeStyle = "#555";
+            c.lineWidth = 2;
+            c.strokeRect(FIELD.X, FIELD.Y, FIELD.WIDTH, FIELD.HEIGHT);
+            c.fillStyle = "rgba(46, 204, 113, 0.1)";
+            c.fillRect(FIELD.X, FIELD.Y, FIELD.WIDTH, FIELD.GOAL_ZONE);
+            c.fillStyle = "rgba(231, 76, 60, 0.1)";
+            c.fillRect(FIELD.X, FIELD.Y + FIELD.HEIGHT - FIELD.GOAL_ZONE, FIELD.WIDTH, FIELD.GOAL_ZONE);
+            c.fillStyle = "white";
+            c.beginPath();
+            c.arc(this.ball.x, this.ball.y, 15, 0, Math.PI*2);
+            c.fill();
+            c.fillStyle = "#3498db";
+            c.fillRect(this.player.x, this.player.y, this.player.width, this.player.height);
+            c.fillStyle = "#e74c3c";
+            this.bots.forEach(bot => c.fillRect(bot.x, bot.y, bot.width, bot.height));
+
+            this.drawBellman(c, window.currentHighlightParts);
+            this.drawLastDecision(c);
+
+            if (window.PAUSED && window.pauseMessage) {
+                c.font = "bold 20px 'Segoe UI', monospace";
+                c.fillStyle = "rgba(0,0,0,0.7)";
+                c.fillRect(50, 300, 500, 150);
+                c.fillStyle = "#ffd966";
+                c.textAlign = "center";
+                c.textBaseline = "middle";
+                const lines = window.pauseMessage.split('\n');
+                for (let i = 0; i < lines.length; i++) {
+                    c.fillText(lines[i], 300, 350 + i * 30);
+                }
+                c.textAlign = "left";
+            }
+        }
+    }
+
+    // ========== App ==========
+    class App {
+        constructor() {
+            this.game = new FootballGame();
+            this.agent = new Agent(8, 5);
+            
+            this.games = 0;
+            this.scoreAI = 0;
+            this.scoreBots = 0;
+            
+            this.currentLoss = [];
+            this.currentReward = 0;
+            
+            this.gameHistory = [];
+            this.snapshots = [];
+            this.episodeRewards = [];
+            this.lastMilestoneIndex = 0;
+            this.periodAvgRewards = [];
+            
+            this.lastState = null;
+            this.lastAction = 0;
+            
+            this.fps = 0;
+            this.lastFpsUpdate = performance.now();
+            this.frameCount = 0;
+            this.stepCounter = 0;
+            this.lastStepTime = performance.now();
+            
+            this.drawEveryNFrames = 1;
+            this.frameCounter = 0;
+            
+            this.stepsSinceLastTrain = 0;
+            this.trainInterval = 4;
+            
+            this.initControls();
+            this.initCharts();
+            
+            this.loop();
+        }
+        
+        initControls() {
+            const accSlider = document.getElementById("accSlider");
+            const accValue = document.getElementById("accValue");
+            accSlider.oninput = (e) => {
+                window.TIME_ACCELERATION = parseInt(e.target.value);
+                accValue.innerText = window.TIME_ACCELERATION;
+                if (window.TIME_ACCELERATION > 10) this.drawEveryNFrames = 3;
+                else if (window.TIME_ACCELERATION > 5) this.drawEveryNFrames = 2;
+                else this.drawEveryNFrames = 1;
+            };
+            
+            const demoCheckbox = document.getElementById("demoModeCheckbox");
+            demoCheckbox.onchange = (e) => {
+                window.DEMO_MODE = e.target.checked;
+                if (window.DEMO_MODE) {
+                    window.PAUSED = false;
+                    if (resumeTimer) clearTimeout(resumeTimer);
+                    window.currentHighlightParts = [];
+                }
+            };
+            
+            const highlightCheckbox = document.getElementById("highlightCheckbox");
+            highlightCheckbox.onchange = (e) => {
+                window.HIGHLIGHT_ENABLED = e.target.checked;
+            };
+            
+            document.getElementById("openSnapshots").onclick = () => this.openSnapshots();
+            document.getElementById("exportData").onclick = () => this.exportAllData();
+            document.getElementById("resetTraining").onclick = () => this.resetTraining();
+        }
+        
+        initCharts() {
+            this.lossChart = new Chart(document.getElementById("lossChart"), {
+                type: "line",
+                data: { labels: [], datasets: [{ data: [], borderColor: '#e74c3c', borderWidth: 2, pointRadius: 0, fill: false }] },
+                options: { animation: false, plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { ticks: { color: '#888' } } } }
+            });
+            this.rewardChart = new Chart(document.getElementById("rewardChart"), {
+                type: "line",
+                data: { labels: [], datasets: [{ data: [], borderColor: '#3498db', borderWidth: 2, pointRadius: 0, fill: false }] },
+                options: { animation: false, plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { ticks: { color: '#888' } } } }
+            });
+        }
+        
+        step() {
+            this.stepCounter++;
+            
+            const gameState = [
+                (this.game.ball.x - FIELD.X) / FIELD.WIDTH,
+                (this.game.ball.y - FIELD.Y) / FIELD.HEIGHT,
+                this.game.ball.vx / 20,
+                this.game.ball.vy / 20,
+                (this.game.player.x - FIELD.X) / FIELD.WIDTH,
+                (this.game.player.y - FIELD.Y) / FIELD.HEIGHT,
+                ...this.game.bots.flatMap(bot => [
+                    (bot.x - FIELD.X) / FIELD.WIDTH,
+                    (bot.y - FIELD.Y) / FIELD.HEIGHT
+                ])
+            ];
+            
+            const action = this.agent.act(gameState);
+            const result = this.game.update(this.agent, action);
+            
+            if (this.lastState) {
+                this.agent.remember(this.lastState, this.lastAction, result.reward, result.state, result.done);
+            }
+            
+            this.stepsSinceLastTrain++;
+            if (this.stepsSinceLastTrain >= this.trainInterval && this.agent.memory.length >= this.agent.batchSize) {
+                const loss = this.agent.replay();
+                if (loss !== 0) this.currentLoss.push(loss);
+                this.stepsSinceLastTrain = 0;
+            }
+            
+            this.lastState = gameState;
+            this.lastAction = action;
+            this.currentReward += result.reward;
+            
+            if (result.done) {
+                if (result.reward > 0) this.scoreAI++;
+                else this.scoreBots++;
+                this.endGame();
+            }
+        }
+        
+        updateStats() {
+            this.frameCount++;
+            const now = performance.now();
+            if (now - this.lastFpsUpdate > 1000) {
+                this.fps = Math.round((this.frameCount * 1000) / (now - this.lastFpsUpdate));
+                const stepsPerSec = Math.round((this.stepCounter * 1000) / (now - this.lastStepTime));
+                document.getElementById("speed").innerText = this.fps;
+                document.getElementById("stepsPerSec").innerText = stepsPerSec;
+                this.frameCount = 0;
+                this.stepCounter = 0;
+                this.lastFpsUpdate = now;
+                this.lastStepTime = now;
+            }
+        }
+        
+        endGame() {
+            this.games++;
+            this.episodeRewards.push(this.currentReward);
+            
+            const avgLoss = this.currentLoss.length ? this.currentLoss.reduce((a,b)=>a+b,0)/this.currentLoss.length : 0;
+            
+            const record = {
+                game: this.games,
+                avgLoss, reward: this.currentReward, epsilon: this.agent.epsilon,
+                scoreAI: this.scoreAI, scoreBots: this.scoreBots,
+                fps: this.fps, timeAcceleration: window.TIME_ACCELERATION,
+                deadNeurons: this.agent.net.deadNeuronsCount
+            };
+            this.gameHistory.push(record);
+            
+            if (MILESTONES.includes(this.games)) {
+                const periodRewards = this.episodeRewards.slice(this.lastMilestoneIndex);
+                const periodAvgReward = periodRewards.length ? periodRewards.reduce((a,b)=>a+b,0)/periodRewards.length : 0;
+                this.periodAvgRewards.push({ milestone: this.games, avgReward: periodAvgReward, gamesInPeriod: periodRewards.length });
+                document.getElementById("avgReward").innerText = periodAvgReward.toFixed(2);
+                this.snapshots.push({
+                    milestone: this.games, data: record, network: this.agent.saveCheckpoint(),
+                    periodAvgReward, gamesInPeriod: periodRewards.length, periodRewards: [...periodRewards]
+                });
+                this.lastMilestoneIndex = this.episodeRewards.length;
+                this.autoSave();
+            }
+            
+            if (this.games % 1000 === 0 && this.agent.net.deadNeuronsCount > this.agent.net.hiddenSize * 0.5) {
+                console.log("Tīkla pārinicializācija");
+                this.agent.net.initializeWeights();
+            }
+            
+            this.currentLoss = [];
+            this.currentReward = 0;
+            this.game.reset();
+            this.lastState = null;
+            
+            this.updateUI();
+        }
+        
+        updateUI() {
+            document.getElementById("gameNum").innerText = this.games;
+            document.getElementById("ai").innerText = this.scoreAI;
+            document.getElementById("bots").innerText = this.scoreBots;
+            document.getElementById("eps").innerText = this.agent.epsilon.toFixed(3);
+            document.getElementById("deadNeurons").innerText = this.agent.net.deadNeuronsCount;
+            
+            if (this.gameHistory.length % 5 === 0) {
+                const labels = this.gameHistory.map(g => g.game);
+                const lossData = this.gameHistory.map(g => g.avgLoss);
+                const rewardData = this.gameHistory.map(g => g.reward);
+                this.lossChart.data.labels = labels;
+                this.lossChart.data.datasets[0].data = lossData;
+                this.rewardChart.data.labels = labels;
+                this.rewardChart.data.datasets[0].data = rewardData;
+                this.lossChart.update('none');
+                this.rewardChart.update('none');
+            }
+        }
+        
+        draw() { this.game.draw(); }
+        
+        loop() {
+            if (!window.PAUSED) {
+                for (let i = 0; i < window.TIME_ACCELERATION; i++) {
+                    this.step();
+                }
+            }
+            this.updateStats();
+            this.frameCounter++;
+            if (this.frameCounter >= this.drawEveryNFrames) {
+                this.draw();
+                this.updateUI();
+                this.frameCounter = 0;
+            }
+            requestAnimationFrame(() => this.loop());
+        }
+        
+        autoSave() { /* zaglushka */ }
+        exportAllData() { /* zaglushka */ }
+        resetTraining() {
+            if (confirm("Vai atiestatīt apmācību?")) {
+                this.games = 0; this.scoreAI = 0; this.scoreBots = 0;
+                this.currentLoss = []; this.currentReward = 0;
+                this.gameHistory = []; this.snapshots = [];
+                this.episodeRewards = []; this.lastMilestoneIndex = 0; this.periodAvgRewards = [];
+                this.lastState = null; this.lastAction = 0;
+                this.agent = new Agent(8, 5);
+                this.game.reset();
+                this.updateUI();
+                this.lossChart.data.labels = []; this.lossChart.data.datasets[0].data = [];
+                this.rewardChart.data.labels = []; this.rewardChart.data.datasets[0].data = [];
+                this.lossChart.update('none'); this.rewardChart.update('none');
+                window.PAUSED = false;
+                if (resumeTimer) clearTimeout(resumeTimer);
+                window.currentHighlightParts = [];
+            }
+        }
+        openSnapshots() { alert('Snapshots tiek saglabāti konsolē (var tikt realizēts vēlāk)'); }
+    }
+
+    new App();
+})();
+</script>
+</body>
+</html>
